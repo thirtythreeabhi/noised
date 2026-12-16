@@ -1,0 +1,24 @@
+[package]
+name = "noised"
+version = "0.1.0"
+edition = "2024"
+description = "Low-overhead native Linux noise generator with real-time DSP and multi-band equalizer"
+
+[dependencies]
+iced = { version = "0.14.0", default-features = false, features = [
+    "tiny-skia",
+    "thread-pool",
+    "canvas",
+    "svg",
+    "crisp",
+    "wayland",
+    "x11",
+    "linux-theme-detection",
+] }
+libloading = "0.8"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = 3
