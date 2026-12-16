@@ -98,3 +98,10 @@ pub const ICON_MINUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewB
 pub const ICON_PLUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#cbd5e1" stroke-width="2.2" stroke-linecap="round">
   <path d="M12 6v12M6 12h12"/>
 </svg>"##;
+
+pub const ICON_MIC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#e2e8f0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="9" y="3" width="6" height="11" rx="3"/>
+  <path d="M5 10a7 7 0 0 0 14 0"/>
+  <line x1="12" y1="17" x2="12" y2="21"/>
+  <line x1="8" y1="21" x2="16" y2="21"/>
+</svg>"##;

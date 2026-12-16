@@ -178,6 +178,9 @@ impl AtomicBandParams {
 pub struct AudioParams {
     mode: AtomicU8,
     playing: AtomicBool,
+    adaptive_enabled: AtomicBool,
+    adaptive_boost: AtomicU32,
+    adaptive_speech: AtomicU32,
     volume: AtomicU32,
     preamp_db: AtomicU32,
     active_bands: AtomicU8,
@@ -189,11 +192,41 @@ impl AudioParams {
         Self {
             mode: AtomicU8::new(NoiseMode::Brown as u8),
             playing: AtomicBool::new(true),
+            adaptive_enabled: AtomicBool::new(false),
+            adaptive_boost: AtomicU32::new(0.0_f32.to_bits()),
+            adaptive_speech: AtomicU32::new(0.0_f32.to_bits()),
             volume: AtomicU32::new(0.45_f32.to_bits()),
             preamp_db: AtomicU32::new(0.0_f32.to_bits()),
             active_bands: AtomicU8::new(DEFAULT_BANDS as u8),
             bands: std::array::from_fn(|i| AtomicBandParams::new(BandConfig::default_for(i))),
         }
+    }
+
+    pub fn set_adaptive_enabled(&self, enabled: bool) {
+        self.adaptive_enabled.store(enabled, Ordering::Relaxed);
+        if !enabled {
+            self.adaptive_boost.store(0.0_f32.to_bits(), Ordering::Relaxed);
+            self.adaptive_speech.store(0.0_f32.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    pub fn adaptive_enabled(&self) -> bool {
+        self.adaptive_enabled.load(Ordering::Relaxed)
+    }
+
+    pub fn set_adaptive_levels(&self, boost: f32, speech: f32) {
+        self.adaptive_boost
+            .store(boost.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.adaptive_speech
+            .store(speech.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn adaptive_boost(&self) -> f32 {
+        f32::from_bits(self.adaptive_boost.load(Ordering::Relaxed))
+    }
+
+    pub fn adaptive_speech(&self) -> f32 {
+        f32::from_bits(self.adaptive_speech.load(Ordering::Relaxed))
     }
 
     pub fn set_mode(&self, mode: NoiseMode) {
@@ -523,6 +556,8 @@ pub struct DspEngine {
     channels: [ChannelState; 2],
     smooth_volume: f32,
     smooth_preamp: f32,
+    smooth_adaptive_boost: f32,
+    smooth_adaptive_speech: f32,
     smooth_bands: [BandConfig; MAX_EQ_BANDS],
     active_bands: usize,
     active_mode: NoiseMode,
@@ -543,6 +578,8 @@ impl DspEngine {
             ],
             smooth_volume: 0.0,
             smooth_preamp: 1.0,
+            smooth_adaptive_boost: 0.0,
+            smooth_adaptive_speech: 0.0,
             smooth_bands: std::array::from_fn(BandConfig::default_for),
             active_bands: DEFAULT_BANDS,
             active_mode: NoiseMode::Brown,
@@ -605,15 +642,22 @@ impl DspEngine {
             self.mode_fade = 0.0;
         }
 
+        let (target_boost, target_speech) = if params.adaptive_enabled() {
+            (params.adaptive_boost(), params.adaptive_speech())
+        } else {
+            (0.0, 0.0)
+        };
         let target_vol = if params.is_playing() {
-            let v = params.volume();
-            v * v
+            let base = params.volume();
+            let adapted = (base * (1.0 + 0.55 * self.smooth_adaptive_boost)).min(1.0);
+            adapted * adapted
         } else {
             0.0
         };
         let target_preamp = 10.0_f32.powf(params.preamp_db() / 20.0);
 
         let vol_smooth = 1.0 - (-1.0 / (0.015 * self.sample_rate)).exp();
+        let adaptive_smooth = 1.0 - (-1.0 / (1.2 * self.sample_rate)).exp();
         let fade_step = 1.0 / (0.020 * self.sample_rate);
         let brown_leak = 0.02 * (48000.0 / self.sample_rate);
         let lfo_inc_a = 0.07 / self.sample_rate;
@@ -625,6 +669,10 @@ impl DspEngine {
             }
             self.control_counter = (self.control_counter + 1) & 31;
 
+            self.smooth_adaptive_boost +=
+                (target_boost - self.smooth_adaptive_boost) * adaptive_smooth;
+            self.smooth_adaptive_speech +=
+                (target_speech - self.smooth_adaptive_speech) * adaptive_smooth;
             self.smooth_volume += (target_vol - self.smooth_volume) * vol_smooth;
             self.smooth_preamp += (target_preamp - self.smooth_preamp) * vol_smooth;
             if self.mode_fade < 1.0 {
@@ -665,7 +713,8 @@ impl DspEngine {
                         let pink = ch.next_pink(white);
                         let brown = ch.next_brown(white, brown_leak);
                         let speech_mask = ch.blocker_bp.process(pink) * 0.95;
-                        (pink * 0.45 + brown * 0.40 + speech_mask * 0.45) * lfo_mod
+                        let speech_weight = 0.45 + 0.30 * self.smooth_adaptive_speech;
+                        (pink * 0.45 + brown * 0.40 + speech_mask * speech_weight) * lfo_mod
                     }
                 };
 

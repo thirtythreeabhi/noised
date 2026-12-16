@@ -3,7 +3,7 @@ mod dsp;
 mod eq_canvas;
 mod icons;
 
-use audio::AudioOutput;
+use audio::{AudioOutput, MicMonitor};
 use dsp::{
     AudioParams, BandConfig, DEFAULT_BANDS, FilterType, MAX_EQ_BANDS, MAX_GAIN_DB, MAX_Q,
     MIN_GAIN_DB, MIN_Q, NoiseMode,
@@ -30,9 +30,11 @@ fn main() -> iced::Result {
 struct NoisedApp {
     params: Arc<AudioParams>,
     _audio: Option<AudioOutput>,
+    mic_monitor: Option<MicMonitor>,
     audio_error: Option<String>,
     mode: NoiseMode,
     playing: bool,
+    adaptive: bool,
     muted: bool,
     volume: f32,
     preamp_db: f32,
@@ -45,6 +47,7 @@ struct NoisedApp {
 enum Message {
     SelectMode(NoiseMode),
     TogglePlay,
+    ToggleAdaptive,
     ToggleMute,
     VolumeChanged(f32),
     PreampChanged(f32),
@@ -70,9 +73,11 @@ impl NoisedApp {
         Self {
             params,
             _audio: audio,
+            mic_monitor: None,
             audio_error,
             mode: NoiseMode::Brown,
             playing: true,
+            adaptive: false,
             muted: false,
             volume: 0.45,
             preamp_db: 0.0,
@@ -101,6 +106,27 @@ impl NoisedApp {
             Message::TogglePlay => {
                 self.playing = !self.playing;
                 self.params.set_playing(self.playing);
+            }
+            Message::ToggleAdaptive => {
+                if self.adaptive {
+                    self.adaptive = false;
+                    self.mic_monitor = None;
+                    self.params.set_adaptive_enabled(false);
+                } else {
+                    match MicMonitor::start(Arc::clone(&self.params)) {
+                        Ok(mon) => {
+                            self.mic_monitor = Some(mon);
+                            self.adaptive = true;
+                            self.params.set_adaptive_enabled(true);
+                            self.audio_error = None;
+                        }
+                        Err(err) => {
+                            self.adaptive = false;
+                            self.params.set_adaptive_enabled(false);
+                            self.audio_error = Some(err);
+                        }
+                    }
+                }
             }
             Message::ToggleMute => {
                 self.muted = !self.muted;
@@ -306,9 +332,50 @@ impl NoisedApp {
             .width(Length::Fill)
             .style(move |_theme, status| slider_style(accent, status));
 
+        let adaptive_btn = tooltip(
+            button(
+                container(svg(icons::handle(icons::ICON_MIC)).width(17).height(17))
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+            )
+            .width(32)
+            .height(32)
+            .style(move |_theme, status| {
+                let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(Background::Color(if self.adaptive {
+                        Color::from_rgba(accent.r, accent.g, accent.b, 0.25)
+                    } else if hover {
+                        Color::from_rgb8(51, 65, 85)
+                    } else {
+                        Color::from_rgb8(15, 23, 42)
+                    })),
+                    border: Border {
+                        color: if self.adaptive {
+                            accent
+                        } else {
+                            Color::from_rgb8(51, 65, 85)
+                        },
+                        width: if self.adaptive { 1.5 } else { 1.0 },
+                        radius: 8.0.into(),
+                    },
+                    ..Default::default()
+                }
+            })
+            .on_press(Message::ToggleAdaptive),
+            text(if self.adaptive {
+                "Adaptive Room Masking: ON (listening via mic)"
+            } else {
+                "Adaptive Room Masking: OFF (use mic to auto-adjust)"
+            })
+            .size(12),
+            tooltip::Position::Bottom,
+        )
+        .style(tooltip_style);
+
         let top_card = container(
-            row![mode_row, space::horizontal(), play_btn, mute_btn, vol_slider]
-                .spacing(10)
+            row![mode_row, space::horizontal(), play_btn, adaptive_btn, mute_btn, vol_slider]
+                .spacing(8)
                 .align_y(Alignment::Center),
         )
         .padding([12, 14])
