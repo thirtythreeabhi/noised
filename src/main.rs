@@ -5,12 +5,13 @@ mod icons;
 
 use audio::{AudioOutput, MicMonitor};
 use dsp::{
-    AudioParams, BandConfig, DEFAULT_BANDS, FilterType, MAX_EQ_BANDS, MAX_GAIN_DB, MAX_Q,
-    MIN_GAIN_DB, MIN_Q, NoiseMode,
+    AudioParams, BandConfig, DEFAULT_BANDS, DEFAULT_POLY_BPM, DEFAULT_POLY_DEPTH, FilterType,
+    MAX_EQ_BANDS, MAX_GAIN_DB, MAX_POLY_BPM, MAX_Q, MIN_GAIN_DB, MIN_POLY_BPM, MIN_Q, NoiseMode,
+    PolyRatio,
 };
 use eq_canvas::{EqCanvas, EqCanvasEvent, freq_to_norm, norm_to_freq};
 use iced::widget::{
-    button, canvas, column, container, row, slider, space, svg, text, tooltip,
+    button, canvas, column, container, row, slider, space, svg, text, tooltip, vertical_slider,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme, window};
 use std::sync::Arc;
@@ -20,11 +21,17 @@ fn main() -> iced::Result {
         .title("noised")
         .theme(NoisedApp::theme)
         .window(window::Settings {
-            size: iced::Size::new(520.0, 560.0),
+            size: iced::Size::new(520.0, 640.0),
             resizable: false,
             ..Default::default()
         })
         .run()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EqView {
+    Sliders,
+    Parametric,
 }
 
 struct NoisedApp {
@@ -37,7 +44,13 @@ struct NoisedApp {
     adaptive: bool,
     muted: bool,
     volume: f32,
+    pan: f32,
     preamp_db: f32,
+    poly_enabled: bool,
+    poly_ratio: PolyRatio,
+    poly_bpm: f32,
+    poly_depth: f32,
+    eq_view: EqView,
     active_bands: usize,
     selected_band: usize,
     bands: [BandConfig; MAX_EQ_BANDS],
@@ -50,7 +63,14 @@ enum Message {
     ToggleAdaptive,
     ToggleMute,
     VolumeChanged(f32),
+    PanChanged(f32),
+    ResetPan,
     PreampChanged(f32),
+    TogglePoly,
+    CyclePolyRatio,
+    PolyBpmChanged(f32),
+    PolyDepthChanged(f32),
+    ToggleEqView,
     SetBandCount(usize),
     SelectBand(usize),
     ToggleBandBypass(usize),
@@ -80,7 +100,13 @@ impl NoisedApp {
             adaptive: false,
             muted: false,
             volume: 0.45,
+            pan: 0.0,
             preamp_db: 0.0,
+            poly_enabled: false,
+            poly_ratio: PolyRatio::ThreeFour,
+            poly_bpm: DEFAULT_POLY_BPM,
+            poly_depth: DEFAULT_POLY_DEPTH,
+            eq_view: EqView::Sliders,
             active_bands: DEFAULT_BANDS,
             selected_band: 0,
             bands: std::array::from_fn(BandConfig::default_for),
@@ -140,9 +166,41 @@ impl NoisedApp {
                 }
                 self.params.set_volume(if self.muted { 0.0 } else { vol });
             }
+            Message::PanChanged(pan) => {
+                // Snap lightly near center for easy zeroing
+                let snapped = if pan.abs() < 0.03 { 0.0 } else { pan };
+                self.pan = snapped;
+                self.params.set_pan(snapped);
+            }
+            Message::ResetPan => {
+                self.pan = 0.0;
+                self.params.set_pan(0.0);
+            }
             Message::PreampChanged(db) => {
                 self.preamp_db = db;
                 self.params.set_preamp_db(db);
+            }
+            Message::TogglePoly => {
+                self.poly_enabled = !self.poly_enabled;
+                self.params.set_poly_enabled(self.poly_enabled);
+            }
+            Message::CyclePolyRatio => {
+                self.poly_ratio = self.poly_ratio.next();
+                self.params.set_poly_ratio(self.poly_ratio);
+            }
+            Message::PolyBpmChanged(bpm) => {
+                self.poly_bpm = bpm;
+                self.params.set_poly_bpm(bpm);
+            }
+            Message::PolyDepthChanged(depth) => {
+                self.poly_depth = depth;
+                self.params.set_poly_depth(depth);
+            }
+            Message::ToggleEqView => {
+                self.eq_view = match self.eq_view {
+                    EqView::Sliders => EqView::Parametric,
+                    EqView::Parametric => EqView::Sliders,
+                };
             }
             Message::SetBandCount(count) => {
                 let next = count.clamp(1, MAX_EQ_BANDS);
@@ -373,12 +431,151 @@ impl NoisedApp {
         )
         .style(tooltip_style);
 
+        let pan_label = if self.pan.abs() < 0.02 {
+            "Center".to_string()
+        } else if self.pan > 0.0 {
+            format!("R {:.0}%", self.pan * 100.0)
+        } else {
+            format!("L {:.0}%", -self.pan * 100.0)
+        };
+
+        let pan_slider = slider(-1.0..=1.0, self.pan, Message::PanChanged)
+            .step(0.02_f32)
+            .width(Length::Fill)
+            .style(move |_theme, status| slider_style(accent, status));
+
+        let pan_reset_btn = tooltip(
+            button(
+                text(pan_label)
+                    .size(11)
+                    .color(Color::from_rgb8(203, 213, 225)),
+            )
+            .padding([3, 8])
+            .style(icon_btn_style)
+            .on_press(Message::ResetPan),
+            text("Stereo Balance (click to center)").size(12),
+            tooltip::Position::Bottom,
+        )
+        .style(tooltip_style);
+
+        let pan_row = row![
+            text("Pan").size(11).color(Color::from_rgb8(148, 163, 184)),
+            text("L").size(10).color(Color::from_rgb8(100, 116, 139)),
+            pan_slider,
+            text("R").size(10).color(Color::from_rgb8(100, 116, 139)),
+            pan_reset_btn,
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
         let top_card = container(
-            row![mode_row, space::horizontal(), play_btn, adaptive_btn, mute_btn, vol_slider]
-                .spacing(8)
-                .align_y(Alignment::Center),
+            column![
+                row![mode_row, space::horizontal(), play_btn, adaptive_btn, mute_btn, vol_slider]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                pan_row,
+            ]
+            .spacing(8),
         )
         .padding([12, 14])
+        .width(Length::Fill)
+        .style(card_style);
+
+        // 1b. Ambient Polyrhythm Card
+        let poly_toggle = tooltip(
+            button(
+                row![
+                    svg(icons::handle(icons::ICON_POLY)).width(16).height(16),
+                    text("Poly")
+                        .size(11)
+                        .color(if self.poly_enabled {
+                            Color::from_rgb8(248, 250, 252)
+                        } else {
+                            Color::from_rgb8(148, 163, 184)
+                        }),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([5, 9])
+            .style(move |_theme, status| {
+                let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(Background::Color(if self.poly_enabled {
+                        Color::from_rgba(accent.r, accent.g, accent.b, 0.25)
+                    } else if hover {
+                        Color::from_rgb8(51, 65, 85)
+                    } else {
+                        Color::from_rgb8(15, 23, 42)
+                    })),
+                    border: Border {
+                        color: if self.poly_enabled {
+                            accent
+                        } else {
+                            Color::from_rgb8(51, 65, 85)
+                        },
+                        width: if self.poly_enabled { 1.5 } else { 1.0 },
+                        radius: 8.0.into(),
+                    },
+                    ..Default::default()
+                }
+            })
+            .on_press(Message::TogglePoly),
+            text(if self.poly_enabled {
+                "Ambient Polyrhythm: ON (click to disable)"
+            } else {
+                "Ambient Polyrhythm: OFF (gentle stereo cross-swells)"
+            })
+            .size(12),
+            tooltip::Position::Bottom,
+        )
+        .style(tooltip_style);
+
+        let poly_ratio_btn = tooltip(
+            button(
+                text(self.poly_ratio.label())
+                    .size(11)
+                    .color(Color::from_rgb8(226, 232, 240)),
+            )
+            .padding([5, 9])
+            .style(icon_btn_style)
+            .on_press(Message::CyclePolyRatio),
+            text(format!("Ratio: {} (click to cycle)", self.poly_ratio.tooltip())).size(12),
+            tooltip::Position::Bottom,
+        )
+        .style(tooltip_style);
+
+        let poly_bpm_slider = slider(
+            MIN_POLY_BPM..=MAX_POLY_BPM,
+            self.poly_bpm,
+            Message::PolyBpmChanged,
+        )
+        .step(1.0_f32)
+        .width(Length::Fill)
+        .style(move |_theme, status| slider_style(accent, status));
+
+        let poly_depth_slider = slider(0.0..=1.0, self.poly_depth, Message::PolyDepthChanged)
+            .step(0.02_f32)
+            .width(Length::Fill)
+            .style(move |_theme, status| slider_style(accent, status));
+
+        let poly_card = container(
+            row![
+                poly_toggle,
+                poly_ratio_btn,
+                text(format!("{:.0} BPM", self.poly_bpm))
+                    .size(11)
+                    .color(Color::from_rgb8(148, 163, 184)),
+                poly_bpm_slider,
+                text(format!("{:.0}%", self.poly_depth * 100.0))
+                    .size(11)
+                    .color(Color::from_rgb8(148, 163, 184)),
+                poly_depth_slider,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([10, 14])
         .width(Length::Fill)
         .style(card_style);
 
@@ -456,6 +653,32 @@ impl NoisedApp {
         )
         .style(tooltip_style);
 
+        let view_toggle_btn = tooltip(
+            button(
+                container(
+                    svg(icons::handle(match self.eq_view {
+                        EqView::Sliders => icons::ICON_CURVE,
+                        EqView::Parametric => icons::ICON_SLIDERS,
+                    }))
+                    .width(16)
+                    .height(16),
+                )
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
+            )
+            .width(28)
+            .height(28)
+            .style(icon_btn_style)
+            .on_press(Message::ToggleEqView),
+            text(match self.eq_view {
+                EqView::Sliders => "Switch to Advanced Parametric EQ",
+                EqView::Parametric => "Switch to Simple Slider EQ",
+            })
+            .size(12),
+            tooltip::Position::Left,
+        )
+        .style(tooltip_style);
+
         let reset_btn = tooltip(
             button(
                 container(svg(icons::handle(icons::ICON_RESET)).width(16).height(16))
@@ -478,246 +701,300 @@ impl NoisedApp {
             plus_btn,
             space::horizontal(),
             preamp_ctrl,
+            view_toggle_btn,
             reset_btn,
         ]
         .spacing(6)
         .align_y(Alignment::Center);
 
-        // Interactive Frequency-Response Canvas
-        let eq_curve = Element::from(
-            container(
-                canvas(EqCanvas {
-                    bands: &self.bands,
-                    active_bands: self.active_bands,
-                    selected_band: self.selected_band,
-                    accent,
-                })
-                .width(Length::Fill)
-                .height(205),
-            )
-            .style(|_theme| container::Style {
-                border: Border {
-                    color: Color::from_rgb8(51, 65, 85),
-                    width: 1.0,
-                    radius: 10.0.into(),
-                },
-                ..Default::default()
-            }),
-        )
-        .map(Message::CanvasEvent);
+        let eq_body: Element<'_, Message> = match self.eq_view {
+            EqView::Sliders => {
+                let mut slider_cols = row![].spacing(6).align_y(Alignment::Center);
+                for i in 0..self.active_bands {
+                    let b = self.bands[i];
+                    let v_slider = vertical_slider(MIN_GAIN_DB..=MAX_GAIN_DB, b.gain_db, move |v| {
+                        Message::BandGainChanged(i, v)
+                    })
+                    .step(0.5_f32)
+                    .height(240)
+                    .width(22)
+                    .style(move |_theme, status| slider_style(accent, status));
 
-        // Band Selector Pills (1..active_bands)
-        let mut band_pills = row![].spacing(6).align_y(Alignment::Center);
-        for i in 0..self.active_bands {
-            let is_sel = i == self.selected_band;
-            let is_on = self.bands[i].enabled;
-            let pill = button(
-                container(
-                    text(format!("{}", i + 1))
-                        .size(11)
-                        .color(if !is_on {
-                            Color::from_rgb8(100, 116, 139)
-                        } else if is_sel {
-                            Color::from_rgb8(15, 23, 42)
-                        } else {
-                            Color::from_rgb8(226, 232, 240)
-                        }),
-                )
-                .center_x(Length::Fill)
-                .center_y(Length::Fill),
-            )
-            .width(Length::Fill)
-            .height(26)
-            .style(move |_theme, status| {
-                let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                let bg = if is_sel {
-                    if is_on { accent } else { Color::from_rgb8(100, 116, 139) }
-                } else if hover {
-                    Color::from_rgb8(51, 65, 85)
-                } else {
-                    Color::from_rgb8(15, 23, 42)
-                };
-                button::Style {
-                    background: Some(Background::Color(bg)),
-                    border: Border {
-                        color: if is_sel {
-                            accent
-                        } else {
-                            Color::from_rgb8(51, 65, 85)
-                        },
-                        width: 1.0,
-                        radius: 6.0.into(),
-                    },
-                    ..Default::default()
-                }
-            })
-            .on_press(Message::SelectBand(i));
-
-            band_pills = band_pills.push(pill);
-        }
-
-        // Selected Band Inspector
-        let sel_idx = self.selected_band.min(self.active_bands - 1);
-        let sel = self.bands[sel_idx];
-
-        let bypass_btn = tooltip(
-            button(
-                container(svg(icons::handle(icons::ICON_POWER)).width(16).height(16))
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill),
-            )
-            .width(32)
-            .height(32)
-            .style(move |_theme, status| {
-                let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                button::Style {
-                    background: Some(Background::Color(if sel.enabled {
-                        Color::from_rgba(accent.r, accent.g, accent.b, 0.22)
-                    } else if hover {
-                        Color::from_rgb8(51, 65, 85)
+                    let freq_str = if b.freq_hz >= 1000.0 {
+                        format!("{:.0}k", b.freq_hz / 1000.0)
                     } else {
-                        Color::from_rgb8(15, 23, 42)
-                    })),
-                    border: Border {
-                        color: if sel.enabled {
-                            accent
-                        } else {
-                            Color::from_rgb8(51, 65, 85)
-                        },
-                        width: 1.0,
-                        radius: 8.0.into(),
-                    },
-                    ..Default::default()
+                        format!("{:.0}", b.freq_hz)
+                    };
+
+                    let col_item = tooltip(
+                        column![
+                            v_slider,
+                            text(freq_str)
+                                .size(10)
+                                .color(Color::from_rgb8(148, 163, 184)),
+                        ]
+                        .spacing(8)
+                        .align_x(Alignment::Center)
+                        .width(Length::Fill),
+                        text(format!("{:.0} Hz: {:+.1} dB", b.freq_hz, b.gain_db)).size(12),
+                        tooltip::Position::Top,
+                    )
+                    .style(tooltip_style);
+
+                    slider_cols = slider_cols.push(col_item);
                 }
-            })
-            .on_press(Message::ToggleBandBypass(sel_idx)),
-            text(if sel.enabled {
-                "Band Enabled (click to bypass)"
-            } else {
-                "Band Bypassed (click to enable)"
-            })
-            .size(12),
-            tooltip::Position::Top,
-        )
-        .style(tooltip_style);
-
-        let filter_btn = tooltip(
-            button(
-                container(
-                    svg(icons::handle(filter_icon_bytes(sel.filter_type)))
-                        .width(20)
-                        .height(20),
+                container(slider_cols)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_y(Length::Fill)
+                    .into()
+            }
+            EqView::Parametric => {
+                // Interactive Frequency-Response Canvas
+                let eq_curve = Element::from(
+                    container(
+                        canvas(EqCanvas {
+                            bands: &self.bands,
+                            active_bands: self.active_bands,
+                            selected_band: self.selected_band,
+                            accent,
+                        })
+                        .width(Length::Fill)
+                        .height(205),
+                    )
+                    .style(|_theme| container::Style {
+                        border: Border {
+                            color: Color::from_rgb8(51, 65, 85),
+                            width: 1.0,
+                            radius: 10.0.into(),
+                        },
+                        ..Default::default()
+                    }),
                 )
-                .center_x(Length::Fill)
-                .center_y(Length::Fill),
-            )
-            .width(36)
-            .height(32)
-            .style(icon_btn_style)
-            .on_press(Message::CycleFilterType(sel_idx)),
-            text(format!(
-                "{} — click to cycle filter type",
-                sel.filter_type.tooltip()
-            ))
-            .size(12),
-            tooltip::Position::Top,
-        )
-        .style(tooltip_style);
+                .map(Message::CanvasEvent);
 
-        let freq_label = if sel.freq_hz >= 1000.0 {
-            format!("{:.1}k", sel.freq_hz / 1000.0)
-        } else {
-            format!("{:.0}", sel.freq_hz)
+                // Band Selector Pills (1..active_bands)
+                let mut band_pills = row![].spacing(6).align_y(Alignment::Center);
+                for i in 0..self.active_bands {
+                    let is_sel = i == self.selected_band;
+                    let is_on = self.bands[i].enabled;
+                    let pill = button(
+                        container(
+                            text(format!("{}", i + 1))
+                                .size(11)
+                                .color(if !is_on {
+                                    Color::from_rgb8(100, 116, 139)
+                                } else if is_sel {
+                                    Color::from_rgb8(15, 23, 42)
+                                } else {
+                                    Color::from_rgb8(226, 232, 240)
+                                }),
+                        )
+                        .center_x(Length::Fill)
+                        .center_y(Length::Fill),
+                    )
+                    .width(Length::Fill)
+                    .height(26)
+                    .style(move |_theme, status| {
+                        let hover =
+                            matches!(status, button::Status::Hovered | button::Status::Pressed);
+                        let bg = if is_sel {
+                            if is_on {
+                                accent
+                            } else {
+                                Color::from_rgb8(100, 116, 139)
+                            }
+                        } else if hover {
+                            Color::from_rgb8(51, 65, 85)
+                        } else {
+                            Color::from_rgb8(15, 23, 42)
+                        };
+                        button::Style {
+                            background: Some(Background::Color(bg)),
+                            border: Border {
+                                color: if is_sel {
+                                    accent
+                                } else {
+                                    Color::from_rgb8(51, 65, 85)
+                                },
+                                width: 1.0,
+                                radius: 6.0.into(),
+                            },
+                            ..Default::default()
+                        }
+                    })
+                    .on_press(Message::SelectBand(i));
+
+                    band_pills = band_pills.push(pill);
+                }
+
+                // Selected Band Inspector
+                let sel_idx = self.selected_band.min(self.active_bands - 1);
+                let sel = self.bands[sel_idx];
+
+                let bypass_btn = tooltip(
+                    button(
+                        container(svg(icons::handle(icons::ICON_POWER)).width(16).height(16))
+                            .center_x(Length::Fill)
+                            .center_y(Length::Fill),
+                    )
+                    .width(32)
+                    .height(32)
+                    .style(move |_theme, status| {
+                        let hover =
+                            matches!(status, button::Status::Hovered | button::Status::Pressed);
+                        button::Style {
+                            background: Some(Background::Color(if sel.enabled {
+                                Color::from_rgba(accent.r, accent.g, accent.b, 0.22)
+                            } else if hover {
+                                Color::from_rgb8(51, 65, 85)
+                            } else {
+                                Color::from_rgb8(15, 23, 42)
+                            })),
+                            border: Border {
+                                color: if sel.enabled {
+                                    accent
+                                } else {
+                                    Color::from_rgb8(51, 65, 85)
+                                },
+                                width: 1.0,
+                                radius: 8.0.into(),
+                            },
+                            ..Default::default()
+                        }
+                    })
+                    .on_press(Message::ToggleBandBypass(sel_idx)),
+                    text(if sel.enabled {
+                        "Band Enabled (click to bypass)"
+                    } else {
+                        "Band Bypassed (click to enable)"
+                    })
+                    .size(12),
+                    tooltip::Position::Top,
+                )
+                .style(tooltip_style);
+
+                let filter_btn = tooltip(
+                    button(
+                        container(
+                            svg(icons::handle(filter_icon_bytes(sel.filter_type)))
+                                .width(20)
+                                .height(20),
+                        )
+                        .center_x(Length::Fill)
+                        .center_y(Length::Fill),
+                    )
+                    .width(36)
+                    .height(32)
+                    .style(icon_btn_style)
+                    .on_press(Message::CycleFilterType(sel_idx)),
+                    text(format!(
+                        "{} — click to cycle filter type",
+                        sel.filter_type.tooltip()
+                    ))
+                    .size(12),
+                    tooltip::Position::Top,
+                )
+                .style(tooltip_style);
+
+                let freq_label = if sel.freq_hz >= 1000.0 {
+                    format!("{:.1}k", sel.freq_hz / 1000.0)
+                } else {
+                    format!("{:.0}", sel.freq_hz)
+                };
+
+                let freq_ctrl = tooltip(
+                    column![
+                        row![
+                            text("Hz").size(10).color(Color::from_rgb8(148, 163, 184)),
+                            space::horizontal(),
+                            text(freq_label)
+                                .size(10)
+                                .color(Color::from_rgb8(226, 232, 240)),
+                        ],
+                        slider(
+                            0.0..=1.0,
+                            freq_to_norm(sel.freq_hz),
+                            move |v| Message::BandFreqNormChanged(sel_idx, v)
+                        )
+                        .step(0.002_f32)
+                        .style(move |_theme, status| slider_style(accent, status)),
+                    ]
+                    .spacing(4)
+                    .width(Length::Fill),
+                    text(format!("Frequency: {:.0} Hz", sel.freq_hz)).size(12),
+                    tooltip::Position::Top,
+                )
+                .style(tooltip_style);
+
+                let gain_ctrl = tooltip(
+                    column![
+                        row![
+                            text("dB").size(10).color(Color::from_rgb8(148, 163, 184)),
+                            space::horizontal(),
+                            text(if sel.filter_type.uses_gain() {
+                                format!("{:+.1}", sel.gain_db)
+                            } else {
+                                sel.filter_type.short_label().to_string()
+                            })
+                            .size(10)
+                            .color(Color::from_rgb8(226, 232, 240)),
+                        ],
+                        slider(MIN_GAIN_DB..=MAX_GAIN_DB, sel.gain_db, move |v| {
+                            Message::BandGainChanged(sel_idx, v)
+                        })
+                        .step(0.5_f32)
+                        .style(move |_theme, status| slider_style(accent, status)),
+                    ]
+                    .spacing(4)
+                    .width(Length::Fill),
+                    text(if sel.filter_type.uses_gain() {
+                        format!("Gain: {:+.1} dB", sel.gain_db)
+                    } else {
+                        format!("Gain unused for {}", sel.filter_type.short_label())
+                    })
+                    .size(12),
+                    tooltip::Position::Top,
+                )
+                .style(tooltip_style);
+
+                let q_ctrl = tooltip(
+                    column![
+                        row![
+                            text("Q").size(10).color(Color::from_rgb8(148, 163, 184)),
+                            space::horizontal(),
+                            text(format!("{:.2}", sel.q))
+                                .size(10)
+                                .color(Color::from_rgb8(226, 232, 240)),
+                        ],
+                        slider(MIN_Q..=MAX_Q, sel.q, move |v| Message::BandQChanged(sel_idx, v))
+                            .step(0.05_f32)
+                            .style(move |_theme, status| slider_style(accent, status)),
+                    ]
+                    .spacing(4)
+                    .width(Length::Fill),
+                    text(format!("Q (Bandwidth): {:.2}", sel.q)).size(12),
+                    tooltip::Position::Top,
+                )
+                .style(tooltip_style);
+
+                let inspector_row = row![bypass_btn, filter_btn, freq_ctrl, gain_ctrl, q_ctrl]
+                    .spacing(10)
+                    .align_y(Alignment::Center);
+
+                column![eq_curve, band_pills, inspector_row]
+                    .spacing(12)
+                    .into()
+            }
         };
 
-        let freq_ctrl = tooltip(
-            column![
-                row![
-                    text("Hz").size(10).color(Color::from_rgb8(148, 163, 184)),
-                    space::horizontal(),
-                    text(freq_label.clone())
-                        .size(10)
-                        .color(Color::from_rgb8(226, 232, 240)),
-                ],
-                slider(
-                    0.0..=1.0,
-                    freq_to_norm(sel.freq_hz),
-                    move |v| Message::BandFreqNormChanged(sel_idx, v)
-                )
-                .step(0.002_f32)
-                .style(move |_theme, status| slider_style(accent, status)),
-            ]
-            .spacing(4)
-            .width(Length::Fill),
-            text(format!("Frequency: {:.0} Hz", sel.freq_hz)).size(12),
-            tooltip::Position::Top,
-        )
-        .style(tooltip_style);
+        let eq_card = container(column![eq_header, eq_body].spacing(12))
+            .padding(14)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(card_style);
 
-        let gain_ctrl = tooltip(
-            column![
-                row![
-                    text("dB").size(10).color(Color::from_rgb8(148, 163, 184)),
-                    space::horizontal(),
-                    text(if sel.filter_type.uses_gain() {
-                        format!("{:+.1}", sel.gain_db)
-                    } else {
-                        sel.filter_type.short_label().to_string()
-                    })
-                    .size(10)
-                    .color(Color::from_rgb8(226, 232, 240)),
-                ],
-                slider(MIN_GAIN_DB..=MAX_GAIN_DB, sel.gain_db, move |v| {
-                    Message::BandGainChanged(sel_idx, v)
-                })
-                .step(0.5_f32)
-                .style(move |_theme, status| slider_style(accent, status)),
-            ]
-            .spacing(4)
-            .width(Length::Fill),
-            text(if sel.filter_type.uses_gain() {
-                format!("Gain: {:+.1} dB", sel.gain_db)
-            } else {
-                format!("Gain unused for {}", sel.filter_type.short_label())
-            })
-            .size(12),
-            tooltip::Position::Top,
-        )
-        .style(tooltip_style);
-
-        let q_ctrl = tooltip(
-            column![
-                row![
-                    text("Q").size(10).color(Color::from_rgb8(148, 163, 184)),
-                    space::horizontal(),
-                    text(format!("{:.2}", sel.q))
-                        .size(10)
-                        .color(Color::from_rgb8(226, 232, 240)),
-                ],
-                slider(MIN_Q..=MAX_Q, sel.q, move |v| Message::BandQChanged(sel_idx, v))
-                    .step(0.05_f32)
-                    .style(move |_theme, status| slider_style(accent, status)),
-            ]
-            .spacing(4)
-            .width(Length::Fill),
-            text(format!("Q (Bandwidth): {:.2}", sel.q)).size(12),
-            tooltip::Position::Top,
-        )
-        .style(tooltip_style);
-
-        let inspector_row = row![bypass_btn, filter_btn, freq_ctrl, gain_ctrl, q_ctrl]
-            .spacing(10)
-            .align_y(Alignment::Center);
-
-        let eq_card = container(
-            column![eq_header, eq_curve, band_pills, inspector_row].spacing(12),
-        )
-        .padding(14)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(card_style);
-
-        let mut root = column![top_card, eq_card]
+        let mut root = column![top_card, poly_card, eq_card]
             .spacing(12)
             .padding(14)
             .width(Length::Fill)

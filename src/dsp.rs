@@ -9,6 +9,10 @@ pub const MIN_GAIN_DB: f32 = -18.0;
 pub const MAX_GAIN_DB: f32 = 18.0;
 pub const MIN_Q: f32 = 0.3;
 pub const MAX_Q: f32 = 10.0;
+pub const MIN_POLY_BPM: f32 = 24.0;
+pub const MAX_POLY_BPM: f32 = 140.0;
+pub const DEFAULT_POLY_BPM: f32 = 60.0;
+pub const DEFAULT_POLY_DEPTH: f32 = 0.55;
 
 pub const DEFAULT_FREQS: [f32; MAX_EQ_BANDS] = [
     32.0, 64.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 12000.0, 16000.0, 18000.0,
@@ -40,6 +44,69 @@ impl NoiseMode {
             Self::Pink => "Pink Noise — Balanced -3 dB/oct natural spectrum",
             Self::White => "White Noise — Flat, crisp full-spectrum masking",
             Self::Blocker => "Noise Blocker — Adaptive speech & room-noise curtain",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PolyRatio {
+    ThreeFour = 0,
+    ThreeTwo = 1,
+    FourFive = 2,
+    FiveThree = 3,
+    SevenFour = 4,
+}
+
+impl PolyRatio {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::ThreeFour,
+            1 => Self::ThreeTwo,
+            2 => Self::FourFive,
+            3 => Self::FiveThree,
+            4 => Self::SevenFour,
+            _ => Self::ThreeFour,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::ThreeFour => Self::ThreeTwo,
+            Self::ThreeTwo => Self::FourFive,
+            Self::FourFive => Self::FiveThree,
+            Self::FiveThree => Self::SevenFour,
+            Self::SevenFour => Self::ThreeFour,
+        }
+    }
+
+    pub fn beats(self) -> (f32, f32) {
+        match self {
+            Self::ThreeFour => (3.0, 4.0),
+            Self::ThreeTwo => (3.0, 2.0),
+            Self::FourFive => (4.0, 5.0),
+            Self::FiveThree => (5.0, 3.0),
+            Self::SevenFour => (7.0, 4.0),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ThreeFour => "3:4",
+            Self::ThreeTwo => "3:2",
+            Self::FourFive => "4:5",
+            Self::FiveThree => "5:3",
+            Self::SevenFour => "7:4",
+        }
+    }
+
+    pub fn tooltip(self) -> &'static str {
+        match self {
+            Self::ThreeFour => "3:4 — Classic hypnotic cross-swell",
+            Self::ThreeTwo => "3:2 — Gentle, grounded hemiola",
+            Self::FourFive => "4:5 — Flowing, intricate drift",
+            Self::FiveThree => "5:3 — Evolving meditative pulse",
+            Self::SevenFour => "7:4 — Wide atmospheric cycle",
         }
     }
 }
@@ -182,9 +249,14 @@ pub struct AudioParams {
     adaptive_boost: AtomicU32,
     adaptive_speech: AtomicU32,
     volume: AtomicU32,
+    pan: AtomicU32,
     preamp_db: AtomicU32,
     active_bands: AtomicU8,
     bands: [AtomicBandParams; MAX_EQ_BANDS],
+    poly_enabled: AtomicBool,
+    poly_ratio: AtomicU8,
+    poly_bpm: AtomicU32,
+    poly_depth: AtomicU32,
 }
 
 impl AudioParams {
@@ -196,9 +268,14 @@ impl AudioParams {
             adaptive_boost: AtomicU32::new(0.0_f32.to_bits()),
             adaptive_speech: AtomicU32::new(0.0_f32.to_bits()),
             volume: AtomicU32::new(0.45_f32.to_bits()),
+            pan: AtomicU32::new(0.0_f32.to_bits()),
             preamp_db: AtomicU32::new(0.0_f32.to_bits()),
             active_bands: AtomicU8::new(DEFAULT_BANDS as u8),
             bands: std::array::from_fn(|i| AtomicBandParams::new(BandConfig::default_for(i))),
+            poly_enabled: AtomicBool::new(false),
+            poly_ratio: AtomicU8::new(PolyRatio::ThreeFour as u8),
+            poly_bpm: AtomicU32::new(DEFAULT_POLY_BPM.to_bits()),
+            poly_depth: AtomicU32::new(DEFAULT_POLY_DEPTH.to_bits()),
         }
     }
 
@@ -254,6 +331,15 @@ impl AudioParams {
         f32::from_bits(self.volume.load(Ordering::Relaxed))
     }
 
+    pub fn set_pan(&self, pan: f32) {
+        self.pan
+            .store(pan.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn pan(&self) -> f32 {
+        f32::from_bits(self.pan.load(Ordering::Relaxed))
+    }
+
     pub fn set_preamp_db(&self, db: f32) {
         self.preamp_db
             .store(db.clamp(-12.0, 12.0).to_bits(), Ordering::Relaxed);
@@ -284,6 +370,42 @@ impl AudioParams {
         } else {
             BandConfig::default_for(0)
         }
+    }
+
+    pub fn set_poly_enabled(&self, enabled: bool) {
+        self.poly_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn poly_enabled(&self) -> bool {
+        self.poly_enabled.load(Ordering::Relaxed)
+    }
+
+    pub fn set_poly_ratio(&self, ratio: PolyRatio) {
+        self.poly_ratio.store(ratio as u8, Ordering::Relaxed);
+    }
+
+    pub fn poly_ratio(&self) -> PolyRatio {
+        PolyRatio::from_u8(self.poly_ratio.load(Ordering::Relaxed))
+    }
+
+    pub fn set_poly_bpm(&self, bpm: f32) {
+        self.poly_bpm.store(
+            bpm.clamp(MIN_POLY_BPM, MAX_POLY_BPM).to_bits(),
+            Ordering::Relaxed,
+        );
+    }
+
+    pub fn poly_bpm(&self) -> f32 {
+        f32::from_bits(self.poly_bpm.load(Ordering::Relaxed))
+    }
+
+    pub fn set_poly_depth(&self, depth: f32) {
+        self.poly_depth
+            .store(depth.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn poly_depth(&self) -> f32 {
+        f32::from_bits(self.poly_depth.load(Ordering::Relaxed))
     }
 }
 
@@ -555,6 +677,7 @@ pub struct DspEngine {
     sample_rate: f32,
     channels: [ChannelState; 2],
     smooth_volume: f32,
+    smooth_pan: f32,
     smooth_preamp: f32,
     smooth_adaptive_boost: f32,
     smooth_adaptive_speech: f32,
@@ -564,6 +687,9 @@ pub struct DspEngine {
     mode_fade: f32,
     lfo_phase_a: f32,
     lfo_phase_b: f32,
+    poly_phase_a: f32,
+    poly_phase_b: f32,
+    smooth_poly_depth: f32,
     control_counter: u32,
 }
 
@@ -577,6 +703,7 @@ impl DspEngine {
                 ChannelState::new(0xbf58_476d_1ce4_e5b9, sr),
             ],
             smooth_volume: 0.0,
+            smooth_pan: 0.0,
             smooth_preamp: 1.0,
             smooth_adaptive_boost: 0.0,
             smooth_adaptive_speech: 0.0,
@@ -586,6 +713,9 @@ impl DspEngine {
             mode_fade: 1.0,
             lfo_phase_a: 0.0,
             lfo_phase_b: 0.25,
+            poly_phase_a: 0.0,
+            poly_phase_b: 0.0,
+            smooth_poly_depth: 0.0,
             control_counter: 0,
         }
     }
@@ -654,7 +784,17 @@ impl DspEngine {
         } else {
             0.0
         };
+        let target_pan = params.pan();
         let target_preamp = 10.0_f32.powf(params.preamp_db() / 20.0);
+        let target_poly_depth = if params.poly_enabled() {
+            params.poly_depth()
+        } else {
+            0.0
+        };
+        let (beats_a, beats_b) = params.poly_ratio().beats();
+        let cycle_hz = params.poly_bpm() / 240.0;
+        let poly_inc_a = (cycle_hz * beats_a) / self.sample_rate;
+        let poly_inc_b = (cycle_hz * beats_b) / self.sample_rate;
 
         let vol_smooth = 1.0 - (-1.0 / (0.015 * self.sample_rate)).exp();
         let adaptive_smooth = 1.0 - (-1.0 / (1.2 * self.sample_rate)).exp();
@@ -674,7 +814,9 @@ impl DspEngine {
             self.smooth_adaptive_speech +=
                 (target_speech - self.smooth_adaptive_speech) * adaptive_smooth;
             self.smooth_volume += (target_vol - self.smooth_volume) * vol_smooth;
+            self.smooth_pan += (target_pan - self.smooth_pan) * vol_smooth;
             self.smooth_preamp += (target_preamp - self.smooth_preamp) * vol_smooth;
+            self.smooth_poly_depth += (target_poly_depth - self.smooth_poly_depth) * vol_smooth;
             if self.mode_fade < 1.0 {
                 self.mode_fade = (self.mode_fade + fade_step).min(1.0);
             }
@@ -697,8 +839,25 @@ impl DspEngine {
                 + 0.06 * (self.lfo_phase_a * TAU).sin()
                 + 0.04 * (self.lfo_phase_b * TAU).sin();
 
+            let (env_a, env_b) = if self.smooth_poly_depth > 1e-5 {
+                self.poly_phase_a = (self.poly_phase_a + poly_inc_a).fract();
+                self.poly_phase_b = (self.poly_phase_b + poly_inc_b).fract();
+                let a = ((1.0 - (self.poly_phase_a * TAU).cos()) * 0.5).powf(1.5);
+                let b = ((1.0 - (self.poly_phase_b * TAU).cos()) * 0.5).powf(1.5);
+                (a, b)
+            } else {
+                (0.0, 0.0)
+            };
+
             let gain = self.smooth_volume * self.mode_fade;
+            let pan = self.smooth_pan.clamp(-1.0, 1.0);
+            let pan_gains = if pan >= 0.0 {
+                [(pan * std::f32::consts::FRAC_PI_2).cos(), 1.0]
+            } else {
+                [1.0, (-pan * std::f32::consts::FRAC_PI_2).cos()]
+            };
             let preamp = self.smooth_preamp;
+            let poly_depth = self.smooth_poly_depth;
             let active_bands = self.active_bands;
 
             for (ch_idx, sample_out) in frame.iter_mut().enumerate() {
@@ -718,14 +877,25 @@ impl DspEngine {
                     }
                 };
 
-                let mut eq_out = raw * preamp;
+                let poly_mod = if poly_depth > 1e-5 {
+                    let ch_env = if ch_idx == 0 {
+                        0.70 * env_a + 0.30 * env_b
+                    } else {
+                        0.30 * env_a + 0.70 * env_b
+                    };
+                    1.0 - 0.55 * poly_depth + 0.55 * poly_depth * ch_env
+                } else {
+                    1.0
+                };
+
+                let mut eq_out = raw * poly_mod * preamp;
                 for band in 0..active_bands {
                     if self.smooth_bands[band].enabled {
                         eq_out = ch.eq[band].process(eq_out);
                     }
                 }
 
-                *sample_out = (eq_out * gain * 0.95).tanh();
+                *sample_out = (eq_out * gain * pan_gains[ch_idx] * 0.95).tanh();
             }
         }
     }
@@ -793,5 +963,59 @@ mod tests {
         let mut buf = vec![1.0_f32; 1024];
         engine.process(&mut buf, &params);
         assert!(buf.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn dsp_polyrhythm_modulates_stereo_and_stays_bounded() {
+        let params = AudioParams::new();
+        params.set_mode(NoiseMode::Pink);
+        params.set_volume(0.7);
+        params.set_playing(true);
+        params.set_poly_enabled(true);
+        params.set_poly_ratio(PolyRatio::ThreeFour);
+        params.set_poly_bpm(120.0);
+        params.set_poly_depth(1.0);
+
+        let mut engine = DspEngine::new(48000.0);
+        // Process 1 second (48,000 stereo frames)
+        let mut buf = vec![0.0_f32; 48000 * 2];
+        engine.process(&mut buf, &params);
+
+        let energy_l: f32 = buf.iter().step_by(2).map(|s| s * s).sum();
+        let energy_r: f32 = buf.iter().skip(1).step_by(2).map(|s| s * s).sum();
+        assert!(energy_l > 1.0 && energy_r > 1.0);
+        assert!(buf.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+        assert!(engine.smooth_poly_depth > 0.99);
+    }
+
+    #[test]
+    fn dsp_polyrhythm_disabled_keeps_depth_zero() {
+        let params = AudioParams::new();
+        params.set_poly_enabled(false);
+        params.set_poly_depth(0.8);
+
+        let mut engine = DspEngine::new(48000.0);
+        let mut buf = vec![0.0_f32; 2048];
+        engine.process(&mut buf, &params);
+        assert_eq!(engine.smooth_poly_depth, 0.0);
+    }
+
+    #[test]
+    fn dsp_pan_shifts_balance_right() {
+        let params = AudioParams::new();
+        params.set_mode(NoiseMode::White);
+        params.set_volume(0.8);
+        params.set_playing(true);
+        params.set_pan(1.0);
+
+        let mut engine = DspEngine::new(48000.0);
+        // Settle smoothing, then check last block
+        let mut buf = vec![0.0_f32; 8192];
+        engine.process(&mut buf, &params);
+        let tail = &buf[4096..];
+        let energy_l: f32 = tail.iter().step_by(2).map(|s| s * s).sum();
+        let energy_r: f32 = tail.iter().skip(1).step_by(2).map(|s| s * s).sum();
+        assert!(energy_r > 1.0);
+        assert!(energy_l < energy_r * 0.01);
     }
 }

@@ -105,3 +105,23 @@ pub const ICON_MIC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox
   <line x1="12" y1="17" x2="12" y2="21"/>
   <line x1="8" y1="21" x2="16" y2="21"/>
 </svg>"##;
+
+pub const ICON_CURVE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#e2e8f0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M2 15c4 0 5-7 8-7s4 8 7 8 3-4 5-4"/>
+  <circle cx="10" cy="8" r="2" fill="#e2e8f0"/>
+  <circle cx="17" cy="16" r="2" fill="#e2e8f0"/>
+</svg>"##;
+
+pub const ICON_SLIDERS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#e2e8f0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <line x1="5" y1="20" x2="5" y2="4"/>
+  <line x1="12" y1="20" x2="12" y2="4"/>
+  <line x1="19" y1="20" x2="19" y2="4"/>
+  <circle cx="5" cy="14" r="2" fill="#e2e8f0"/>
+  <circle cx="12" cy="8" r="2" fill="#e2e8f0"/>
+  <circle cx="19" cy="12" r="2" fill="#e2e8f0"/>
+</svg>"##;
+
+pub const ICON_POLY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#e2e8f0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M2 12c2.5-5 5-5 7.5 0s5 5 7.5 0 3.5-4 5-2"/>
+  <path d="M2 12c1.7 4 3.3 4 5 0s3.3-4 5 0 3.3 4 5 0 3.3-4 5 0" opacity="0.55"/>
+</svg>"##;
